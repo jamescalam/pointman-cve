@@ -184,7 +184,7 @@ def scan_project(p: repos.Project, b: Book) -> dict:
         return {"project": p.key, "repo": p.repo, "ref": p.ref, "error": got}
     found = found_at(p, got)
     by = f"cve scan on {machine()}" + (f" at {got.ref} ({got.commit[:8]})" if got.commit else "")
-    done = scans.scan(p.key, p.repo, got, found, b, by)
+    done = scans.scan(p.key, p.repo, got, found, b, by, feeds, ext.log)
     b.store.put(last_scan(p.key, p.repo), json.dumps({
         "project": p.key, "repo": p.repo, "ref": got.ref, "commit": got.commit, "scanned": now(), "open": done["open"],
         "skipped": done["skipped"],
@@ -245,8 +245,6 @@ def scan(job):
         found.append(scan_project(p, b))
     if all("error" in f for f in found):
         raise Refused("no project could be scanned: " + "; ".join(f"{f['project']}: {f['error']}" for f in found))
-    all_ = scans.totals(found)
-    text = scans.text(found, all_)
     hits: dict[str, dict] = {}
     plans: dict[str, list[dict]] = {}
     for f in found:
@@ -254,6 +252,11 @@ def scan(job):
         plans.setdefault(f["project"], []).extend(f.get("plan") or [])
     records = [r for k in hits for r in b.all(k)]
     states = repos.pr_states([x for r in records if r.status in scans.OPEN for x in r.prs])
+    for f in found:
+        if "error" not in f:
+            f["fixable"] = scans.fixable(f["plan"], [r for r in records if r.project == f["project"]], states)
+    all_ = scans.totals(found)
+    text = scans.text(found, all_)
     prs = report.waiting(records, hits, states, plans)
     said = report.digest(found, prs, {p.key: p.name for p in projects if p.name})
     for f in found:

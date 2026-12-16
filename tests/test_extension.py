@@ -353,7 +353,7 @@ class ExtensionTests(unittest.TestCase):
         mb, web = got["projects"]
         self.assertEqual(mb, {"project": "MB", "repo": str(repo.checkout), "ref": "v1", "commit": repo.v1,
                               "new": [hit], "reopened": [], "still": [], "confirmed": [], "gone": [], "open": 1,
-                              "note": "",
+                              "note": "", "withdrawn": [], "fixable": ["CVE-2026-9999"],
                               "plan": [{"ecosystem": "rust", "package": "rustls-webpki", "from": "0.103.15",
                                         "to": "0.103.16", "fixes": 1, "advisories": ["CVE-2026-9999"],
                                         "unfixed": [], "kev": True, "files": ["node/Cargo.lock"]}], "skipped": 0})
@@ -362,7 +362,10 @@ class ExtensionTests(unittest.TestCase):
         self.assertTrue(got["text"].startswith("Scanned MB, WEB: 1 new, 0 reopened, 0 gone, 1 open."), got["text"])
         self.assertEqual((got["headline"], got["projects_text"], got["waiting"], got["waiting_text"]),
                          ("1 new advisory (1 known exploited). No fix PR waits to be merged.",
-                          "- Pointman: 1 new (1 known exploited) · 1 open\n- WEB: nothing new · 0 open", 0, ""))
+                          "- Pointman: 1 new (1 known exploited) · 1 open · 1 fixable, no PR yet\n"
+                          "- WEB: nothing new · 0 open",
+                          0, ""))
+        self.assertEqual(got["fixable"], 1)
         self.assertIn("Read as files, not from git: it isn't a git repo.", got["text"])
         self.assertIn("- new: **CVE-2026-9999** (medium 4.8, known exploited, EPSS 42%) rust rustls-webpki", got["text"])
         self.assertTrue(got["text"].endswith("EPSS scores: FIRST, https://www.first.org/epss"), got["text"])
@@ -409,7 +412,8 @@ class ExtensionTests(unittest.TestCase):
         pr = "https://github.com/acme/app/pull/7"
         self.run_command("cve.set", {"advisory": "CVE-2026-9999", "project": "MB", "pr": pr, "by": "@test"})
         again = self.run_command("cve.scan", {"project": "mb"})       # still at v1, so its PR waits (offline: no state)
-        self.assertEqual((again["new"], again["waiting"], again["waiting_prs"][0]["pr"]), (0, 1, pr))
+        self.assertEqual((again["new"], again["waiting"], again["waiting_prs"][0]["pr"], again["fixable"]),
+                         (0, 1, pr, 0))                               # its PR is open: not fixable
         self.assertEqual(again["waiting_text"], f"- {pr} fixes 1, 1 known exploited, worst medium · "
                                                 "rustls-webpki 0.103.15 → 0.103.16")
         self.assertEqual(again["headline"], "No new advisories. 1 fix PR waits to be merged.")

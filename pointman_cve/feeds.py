@@ -99,6 +99,7 @@ class Advisory:
     kev: bool | None = None               # in CISA's Known Exploited Vulnerabilities list; None: not known
     kev_added: str = ""
     epss: float | None = None             # FIRST's EPSS: the chance it's exploited in the next 30 days, 0 to 1
+    withdrawn: str = ""                   # when OSV withdrew it: it isn't a vulnerability after all
 
     @property
     def cve(self) -> str | None:
@@ -143,7 +144,10 @@ def from_osv(v: dict) -> Advisory:
                      "name": p.get("name") or "", "vulnerable": "", "fixed": ", ".join(fixed),
                      # each version range's events, to place a pinned version in (a git range names commits)
                      "ranges": [list(r.get("events") or []) for r in aff.get("ranges") or []
-                                if r.get("type") in ("ECOSYSTEM", "SEMVER")],
+                                if r.get("type") in ("ECOSYSTEM", "SEMVER")]
+                     # git-only: the versions OSV read from its commits (picomatch's "last_affected 4.0.7")
+                     or [list(x.get("range") or []) for r in aff.get("ranges") or []
+                         for x in (r.get("database_specific") or {}).get("extracted_events") or []],
                      "versions": list(aff.get("versions") or [])})
     vectors = [x for x in (v.get("severity") or []) + [x for aff in v.get("affected") or [] for x in aff.get("severity") or []]
                if isinstance(x, dict) and x.get("score")]
@@ -158,7 +162,7 @@ def from_osv(v: dict) -> Advisory:
     return Advisory(id=vid, aliases=list(v.get("aliases") or []), summary=v.get("summary") or v.get("details", "")[:200],
                     severity=sev, published=v.get("published") or "", url=f"https://osv.dev/vulnerability/{vid}",
                     kind="malware" if vid.startswith("MAL-") else "reviewed", packages=pkgs, score=base,
-                    cvss=v3 or v4)
+                    cvss=v3 or v4, withdrawn=v.get("withdrawn") or "")
 
 
 def merge_aliases(by_advisory: dict[str, list[tuple]], details: dict[str, Advisory | None]) -> dict[str, list[tuple]]:

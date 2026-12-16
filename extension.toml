@@ -5,7 +5,7 @@
 [extension]
 id = "cve"
 name = "CVE tracker"
-version = "0.15.1"
+version = "0.16.0"
 publisher = "jamescalam"
 summary = "Recent advisories, the ones that hit your lockfiles, and a shared record of each that touched a project."
 node = ">=0.5.0"
@@ -52,7 +52,7 @@ title = "Scan projects at their git refs for advisories"
 lane = "records"                  # what writes records runs one at a time on a node
 params = { type = "object", properties = { project = { type = "string", description = "A project's key in the projects setting; left out, every one." } } }
 slash = "scan"
-summary = "Scan the projects setting's repos at their refs: what's new, reopened, gone and open: /cve scan MB"
+summary = "Scan the projects setting's repos at their refs: what's new, reopened, gone, fixable and open: /cve scan MB"
 
 [[commands]]
 kind = "cve.plan"
