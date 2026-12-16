@@ -84,7 +84,7 @@ The statuses are VEX's (Vulnerability Exploitability eXchange), so the records c
 - **Confirmed:** the version has gone from that repo. The record is marked confirmed for it, once, with the scan, the ref, its commit and the time. A record found in several repos is confirmed once each of them is. One advisory found in another repo of the same project is the same record, which gains that repo's places.
 - **Reopened:** the version is back in a repo that confirmed it gone. The record turns `affected` again, with a note. Its PRs stay, as its history.
 
-A fixed record whose `fixed_in` names a version (bare, or after the package's name: `xlsx 0.20.3 (cdn.sheetjs.com)`) is confirmed once every pinned version is at or past it, for fixes OSV doesn't know (its ranges never end).
+A fixed record whose `fixed_in` names the package and its version (`<package> <version>`, anywhere in it: `xlsx 0.20.3 (cdn.sheetjs.com)`, `zstd 0.14.3, zstd-safe 8.2.0`) is confirmed once every pinned version is at or past it, for fixes OSV doesn't know (its ranges never end).
 
 An open record whose version has gone is listed as gone, and stays open until it's marked fixed with its evidence. Before that, each open record nothing hits is looked up again: one OSV has withdrawn closes as `not_affected` (`vulnerable_code_not_present`) with when it was withdrawn (`withdrawn` in the answer), and one whose only range is a git one still hits when the versions OSV extracted from it, or those it lists, hold the pinned version. Scans, `/cve check`, `/cve add` and `/cve set` run one at a time on a machine, so a scan never overwrites a change made while it runs.
 

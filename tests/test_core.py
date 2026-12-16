@@ -849,16 +849,23 @@ class ScanTests(unittest.TestCase):
         imp.status, imp.prs, imp.fixed_in = "fixed", ["https://github.com/x/app/pull/7"], "0.103.16"
         self.book.save(imp)
         self.assertEqual(len(self.scan("v1")["still"]), 1)                       # 0.103.15 is short of it
-        for said in ("node 0.104.0", "a release"):                                # not the package's
+        for said in ("node 0.104.0", "a release", "0.103.15"):           # not the package's: a bare one may be ours
             imp.fixed_in = said
             self.book.save(imp)
             self.assertEqual(len(self.scan("v1")["still"]), 1, said)
-        imp.fixed_in = "rustls-webpki 0.103.15 (a vendor's build)"
+        imp.fixed_in = "zstd 0.14.3, rustls-webpki 0.103.15 (a vendor's build)"
         self.book.save(imp)
         got = self.scan("v1")
         self.assertEqual((got["still"], got["confirmed"], got["plan"]), ([], ["CVE-2026-9999"], []))
-        self.assertIn("every version is at or past rustls-webpki 0.103.15 (a vendor's build) at v1",
+        self.assertIn("every version is at or past zstd 0.14.3, rustls-webpki 0.103.15 (a vendor's build) at v1",
                       self.book.load("MB", "CVE-2026-9999").history[-1]["why"])
+
+    def test_fixed_in_counts_only_where_it_names_the_package(self):
+        said = "zstd 0.14.3, zstd-safe 8.2.0."
+        self.assertEqual([scans.fixed_in(said, n) for n in ("zstd", "zstd-safe", "safe", "zstd-sys")],
+                         ["0.14.3", "8.2.0", "", ""])
+        self.assertEqual([scans.fixed_in(x, "tar") for x in ("0.5.2", "v0.5.2", "star 7.0.0", "tar v7.0.0 (npm)")],
+                         ["", "", "", "7.0.0"])
 
     def test_a_record_found_in_two_repos_is_confirmed_repo_by_repo(self):
         other = Repo(self.dir / "web")                          # another repo of the same project, pinning the same

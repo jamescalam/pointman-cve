@@ -119,10 +119,11 @@ def hit(advisory: str, ecosystem: str, package: str, version: str, severity: str
 
 
 def fixed_in(said: str, package: str) -> str:
-    """The version a record's fixed_in names for this package: a bare one, or after the package's name
-    ("xlsx 0.20.3 (cdn.sheetjs.com)"); "" for anything else, such as one of our own releases."""
-    m = re.match(rf"(?:{re.escape(package)}\s+)?v?(\d[\w.+-]*)", said.strip())
-    return m[1] if m else ""
+    """The version a record's fixed_in names after this package's name, anywhere in it ("xlsx 0.20.3
+    (cdn.sheetjs.com)", "zstd 0.14.3, zstd-safe 8.2.0"); "" when it doesn't name the package. A bare version could be
+    one of our own releases (0.5.2), never the package's."""
+    m = re.search(rf"(?<![\w.-]){re.escape(package)}\s+v?(\d[\w.+-]*)", said)
+    return m[1].rstrip(".") if m else ""
 
 
 def recheck(feeds: Feeds, found: Found, records: list[Impact], where: dict[tuple, list[str]],
