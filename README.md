@@ -84,7 +84,9 @@ The statuses are VEX's (Vulnerability Exploitability eXchange), so the records c
 - **Confirmed:** the version has gone from that repo. The record is marked confirmed for it, once, with the scan, the ref, its commit and the time. A record found in several repos is confirmed once each of them is. One advisory found in another repo of the same project is the same record, which gains that repo's places.
 - **Reopened:** the version is back in a repo that confirmed it gone. The record turns `affected` again, with a note. Its PRs stay, as its history.
 
-An open record whose version has gone is listed as gone, and stays open until it's marked fixed with its evidence. Scans, `/cve check`, `/cve add` and `/cve set` run one at a time on a machine, so a scan never overwrites a change made while it runs.
+A fixed record whose `fixed_in` names a version (bare, or after the package's name: `xlsx 0.20.3 (cdn.sheetjs.com)`) is confirmed once every pinned version is at or past it, for fixes OSV doesn't know (its ranges never end).
+
+An open record whose version has gone is listed as gone, and stays open until it's marked fixed with its evidence. Before that, each open record nothing hits is looked up again: one OSV has withdrawn closes as `not_affected` (`vulnerable_code_not_present`) with when it was withdrawn (`withdrawn` in the answer), and one whose only range is a git one still hits when the versions OSV extracted from it, or those it lists, hold the pinned version. Scans, `/cve check`, `/cve add` and `/cve set` run one at a time on a machine, so a scan never overwrites a change made while it runs.
 
 ## Projects
 
@@ -109,7 +111,8 @@ Nothing runs on its own. A scan runs when someone asks for one, or when a workfl
 
 - `headline`: what's new and reopened (how many known exploited, high or critical), and how many fix PRs wait to be merged.
 - `waiting` and `waiting_text`: the fix PRs that wait to be merged, a line each with its link, what it fixes and its upgrades; known exploited first, then the most severe. A PR waits when an open record names it and GitHub says it's open. Where its state can't be had (no `gh` signed in on the machine, or offline), it waits while the scan still finds its advisories at the ref. `waiting_prs` has the same as data.
-- `projects_text`: a line a project, its repos together under its `name`: new, reopened, open, PRs to merge, gone (to mark fixed) and with no fix yet.
+- `projects_text`: a line a project, its repos together under its `name`: new, reopened, open, PRs to merge, gone (to mark fixed), fixable with no PR yet, and with no fix yet.
+- `fixable`: how many open advisories a plan line's upgrade fixes with no open PR on their record (each project's are listed in its `fixable`). A workflow can wake a fixer while it's above 0.
 
 The PRs' states are read with the machine's own `gh` sign-in (`gh pr view <link> --json state`). It only reads.
 

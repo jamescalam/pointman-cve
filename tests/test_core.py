@@ -602,7 +602,7 @@ class ReportTests(unittest.TestCase):
         found = [{"project": "APP", "ref": "origin/main", "open": 4, "new": [row("CVE-2026-1", "medium", "1.82.4", True),
                                                                           row("CVE-2026-1", "medium", "1.83.0", True),
                                                                           row("CVE-2026-3", "high", "7.25.0")],
-                  "reopened": [], "gone": [row("CVE-2026-2", "critical", "1.82.4")],
+                  "reopened": [], "gone": [row("CVE-2026-2", "critical", "1.82.4")], "fixable": ["CVE-2026-6"],
                   "plan": [{"unfixed": ["CVE-2026-4"]}]},
                  *[{"project": "EXT", "ref": "origin/main", "open": 1, "new": [], "reopened": [], "gone": [],
                     "plan": [{"unfixed": ["GHSA-qwgh-2vcv-g2f7"]}]} for _ in range(2)],
@@ -612,7 +612,7 @@ class ReportTests(unittest.TestCase):
                                           "to be merged. 1 repo couldn't be scanned.")
         self.assertEqual(got["projects_text"].splitlines(), [
             "- App: 2 new (1 known exploited, 1 high or critical) · 4 open · 2 PRs to merge · 1 gone from main, "
-            "to mark fixed · 1 with no fix yet",
+            "to mark fixed · 1 fixable, no PR yet · 1 with no fix yet",
             "- Extensions (2 repos): nothing new · 1 open · 1 with no fix yet",
             "- PFE: couldn't be scanned: origin/nope isn't a ref"])
         self.assertEqual(got["waiting_text"].splitlines(), [
@@ -842,6 +842,24 @@ class ScanTests(unittest.TestCase):
                           ("a test", "affected", "fixed", "reopened")])
         self.assertEqual(imp.prs, ["https://github.com/x/app/pull/7"])           # the evidence stays, as history
 
+    def test_a_fixed_record_at_or_past_its_fixed_in_is_confirmed_though_osv_names_no_fix(self):
+        """SheetJS: OSV's npm xlsx ranges never end (the fixes ship only from its CDN); fixed_in says where they do."""
+        self.scan("v1")
+        imp = self.book.load("MB", "CVE-2026-9999")
+        imp.status, imp.prs, imp.fixed_in = "fixed", ["https://github.com/x/app/pull/7"], "0.103.16"
+        self.book.save(imp)
+        self.assertEqual(len(self.scan("v1")["still"]), 1)                       # 0.103.15 is short of it
+        for said in ("node 0.104.0", "a release"):                                # not the package's
+            imp.fixed_in = said
+            self.book.save(imp)
+            self.assertEqual(len(self.scan("v1")["still"]), 1, said)
+        imp.fixed_in = "rustls-webpki 0.103.15 (a vendor's build)"
+        self.book.save(imp)
+        got = self.scan("v1")
+        self.assertEqual((got["still"], got["confirmed"], got["plan"]), ([], ["CVE-2026-9999"], []))
+        self.assertIn("every version is at or past rustls-webpki 0.103.15 (a vendor's build) at v1",
+                      self.book.load("MB", "CVE-2026-9999").history[-1]["why"])
+
     def test_a_record_found_in_two_repos_is_confirmed_repo_by_repo(self):
         other = Repo(self.dir / "web")                          # another repo of the same project, pinning the same
         def scan(repo, ref):
@@ -888,11 +906,48 @@ class ScanTests(unittest.TestCase):
                "error": "origin/nope isn't a branch, tag or commit in ~/Documents/pfe"}
         found = [self.scan("v1"), bad]
         all_ = scans.totals(found)
-        self.assertEqual(all_, {"new": 1, "reopened": 0, "gone": 0, "still": 0, "confirmed": 0, "open": 1, "failed": 1})
+        self.assertEqual(all_, {"new": 1, "reopened": 0, "gone": 0, "still": 0, "confirmed": 0, "fixable": 0, "open": 1,
+                                "failed": 1})
         text = scans.text(found, all_)
         self.assertEqual(text.splitlines()[0], "Scanned MB, PFE: 1 new, 0 reopened, 0 gone, 1 open, 1 failed.")
         self.assertIn("\n**PFE** couldn't be scanned: origin/nope isn't a branch, tag or commit in ~/Documents/pfe.",
                       text)
+
+    def test_a_withdrawn_advisory_closes_and_a_git_only_one_isn_t_gone(self):
+        """EXT-165, on OSV's own answers: deepmerge's advisory withdrawn, picomatch's left with only a git range."""
+        def fetch(url, body):
+            path = FIXTURES / "osv" / f"{url.rsplit('/', 1)[1]}.json"
+            return json.loads(path.read_text()) if path.exists() else self.osv.fetch(url, body)
+        for adv, pkg, ver in (("CVE-2026-112366", "picomatch", "4.0.7"), ("CVE-2026-93753", "deepmerge", "4.3.1"),
+                              ("CVE-2026-1", "left-pad", "1.3.0")):
+            self.book.save(Impact(advisory=[adv], project="WEB", where=[
+                {"repo": "acme/web", "file": "package-lock.json", "package": pkg, "version": ver, "ecosystem": "npm"}]))
+        got = repos.Read(where={("npm", "picomatch", "2.3.2"): ["package-lock.json"], ("npm", "picomatch", "4.0.8"): [],
+                                ("npm", "deepmerge", "4.3.1"): ["package-lock.json"]}, name="acme/web", ref="main")
+        done = scans.scan("WEB", "~/web", got, [], self.book, "a test", Feeds(fetch), log=lambda m: None)
+        self.assertEqual([h["advisory"] for h in done["gone"]], ["CVE-2026-1"])          # only the one nothing hits
+        self.assertEqual((done["withdrawn"], done["open"]), (["CVE-2026-93753"], 2))
+        imp = self.book.load("WEB", "CVE-2026-93753")
+        self.assertEqual((imp.status, imp.justification, imp.prs), ("not_affected", "vulnerable_code_not_present", []))
+        self.assertIn("OSV withdrew CVE-2026-93753 at 2026-11-17 07:03 UTC: nothing to fix", imp.notes[-1])
+        self.assertEqual([(x["package"], x["from"], x["to"], x["unfixed"]) for x in done["plan"]],
+                         [("picomatch", "2.3.2", "", ["CVE-2026-112366"])])                # 4.0.8 is past it
+        self.assertEqual(self.book.load("WEB", "CVE-2026-112366").status, "investigating")
+        self.assertIn("Closed as withdrawn by OSV: CVE-2026-93753.", scans.text([done], scans.totals([done])))
+
+    def test_fixable_is_open_upgraded_by_the_plan_and_without_an_open_pr(self):
+        lines = [{"to": "7.31.0", "advisories": ["CVE-1", "GHSA-b", "GHSA-c", "GHSA-d", "GHSA-e", "GHSA-g"],
+                  "unfixed": ["GHSA-e"]}, {"to": "", "advisories": ["GHSA-f"], "unfixed": ["GHSA-f"]}]
+        pr = "https://github.com/acme/app/pull/"
+        records = [Impact(advisory=["GHSA-a", "CVE-1"], project="APP"),                  # no PR: fixable
+                   Impact(advisory=["GHSA-b"], project="APP", prs=[pr + "1"]),           # its PR is open
+                   Impact(advisory=["GHSA-c"], project="APP", prs=[pr + "2", pr + "3"]), # merged, closed: fixable
+                   Impact(advisory=["GHSA-d"], project="APP", prs=[pr + "4"]),           # GitHub didn't say: open
+                   Impact(advisory=["GHSA-e"], project="APP"),                           # the upgrade doesn't fix it
+                   Impact(advisory=["GHSA-f"], project="APP"),                           # no fix named
+                   Impact(advisory=["GHSA-g"], project="APP", status="fixed")]
+        states = {pr + "1": "OPEN", pr + "2": "MERGED", pr + "3": "CLOSED"}
+        self.assertEqual(scans.fixable(lines, records, states), ["GHSA-a", "GHSA-c"])
 
     def test_osv_not_answering_fails_the_scan(self):
         def down(url, body):

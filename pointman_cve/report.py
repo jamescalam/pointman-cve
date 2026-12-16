@@ -155,6 +155,9 @@ def digest(found: list[dict], prs: list[dict], names: dict[str, str]) -> dict:
         if gone:
             at = (read[0]["ref"] or "its files").removeprefix("origin/")
             parts.append(f"{len(gone)} gone from {at}, to mark fixed")
+        fixable = {i for f in read for i in f.get("fixable", [])}
+        if fixable:
+            parts.append(f"{len(fixable)} fixable, no PR yet")
         stuck = {i for f in read for x in f.get("plan") or [] for i in x["unfixed"]}
         if stuck:
             parts.append(f"{len(stuck)} with no fix yet")

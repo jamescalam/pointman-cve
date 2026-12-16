@@ -5,13 +5,14 @@ exploited (CISA's KEV), then the likeliest to be (FIRST's EPSS), then severity. 
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 from . import versions
 from .feeds import Advisory, Feeds, merge_aliases
 from .impacts import Impact, now
-from .repos import Read
+from .repos import PR, Read
 from .store import Book
 
 OPEN = ("investigating", "affected")
@@ -117,24 +118,69 @@ def hit(advisory: str, ecosystem: str, package: str, version: str, severity: str
             "cvss": a.score if a else None}
 
 
-def scan(key: str, repo: str, got: Read, found: Found, book: Book, by: str) -> dict:
+def fixed_in(said: str, package: str) -> str:
+    """The version a record's fixed_in names for this package: a bare one, or after the package's name
+    ("xlsx 0.20.3 (cdn.sheetjs.com)"); "" for anything else, such as one of our own releases."""
+    m = re.match(rf"(?:{re.escape(package)}\s+)?v?(\d[\w.+-]*)", said.strip())
+    return m[1] if m else ""
+
+
+def recheck(feeds: Feeds, found: Found, records: list[Impact], where: dict[tuple, list[str]],
+            log: Callable = print) -> Found:
+    """`found`, plus open records' advisories OSV's batch no longer gives for what's pinned, each looked up again:
+    one OSV has withdrawn (scan() closes its record), or one whose entries without a package (a git-only range: the
+    versions OSV extracted from it, or those it lists) still hold a pinned version of the record's package. Nothing
+    fixed those, so they aren't gone."""
+    hit = {i.upper() for ids, _, _ in found for i in ids}
+    left = [r for r in records if r.status in OPEN and any(w.get("package") for w in r.where)
+            and not hit & {i.upper() for i in r.advisory}]
+    details = look_up(feeds, [r.advisory[0] for r in left], log)
+    out = list(found)
+    for r in left:
+        a, names = details.get(r.advisory[0]), {w.get("package") for w in r.where}
+        keys = [k for k in where if a and k[1] in names
+                and versions.affected([p for p in a.packages if not p["name"]], k[2])]
+        if a and (a.withdrawn or keys):
+            out.append((r.advisory, a, keys))
+    return out
+
+
+def scan(key: str, repo: str, got: Read, found: Found, book: Book, by: str, feeds: Feeds | None = None,
+         log: Callable = print) -> dict:
     """One project's scan from what its ref pins (`got`) and the advisories that hit it (`found`). Agents mark
     records; scans check them:
     - `new`: a record opened, investigating, for each advisory not recorded before (a line a version it hits);
     - `still`: records marked fixed whose version is still at the ref (the fix isn't there yet), left as they are;
+      one whose `fixed_in` every pinned version has reached counts as gone (a fix OSV doesn't name: SheetJS's CDN);
     - `confirmed`: records marked fixed whose versions have all gone from this repo: confirmed for this repo, once,
       with the scan, ref, commit and time (a record is confirmed once every repo it was found in is);
     - `reopened`: records confirmed for this repo whose version is back: affected again, with a note;
     A record found here too, under an advisory recorded from another repo, gains this repo's places.
     - `gone`: open records from this repo that nothing hits any more, left open for an agent to mark fixed;
+    - `withdrawn`: open records whose advisory OSV has withdrawn, closed as not_affected with when (with `feeds`,
+      open records are looked up again first: see recheck);
     - `hits`: every advisory id the ref is hit by, with whether it's known exploited (None: not known)."""
     records = book.all(key)
+    found = recheck(feeds, found, records, got.where, log) if feeds else found
     by_id = {i.upper(): r for r in records for i in r.advisory}
-    new, reopened, still, made, hit_ids = [], [], [], [], {}
+    new, reopened, still, made, hit_ids, withdrawn, past = [], [], [], [], {}, [], set()
     for ids, a, keys in found:
+        record = next((by_id[i.upper()] for i in ids if i.upper() in by_id), None)
+        if a and a.withdrawn:              # not a vulnerability after all: nothing to fix, no PR to wait for
+            if record and record.status in OPEN:
+                was, record.status, record.justification = record.status, "not_affected", "vulnerable_code_not_present"
+                why = f"OSV withdrew {ids[0]} at {a.withdrawn[:16].replace('T', ' ')} UTC: nothing to fix"
+                record.notes.append(f"{now()[:10]}: {why}")
+                record.log(by, why, [a.url], was=was)
+                book.save(record)
+                withdrawn.append(record.advisory[0])
+            continue
+        if record and record.status == "fixed" and keys and all(
+                (to := fixed_in(record.fixed_in, n)) and not versions.less(v, to) for _, n, v in keys):
+            past |= {i.upper() for i in ids}          # at or past its fix: confirmed below, and out of the plan
+            continue
         hit_ids |= {i.upper(): a.kev if a else None for i in ids}
         rows = [hit(ids[0], e, n, v, severity_of(a), fixed_for(a, n, v), a) for e, n, v in keys]
-        record = next((by_id[i.upper()] for i in ids if i.upper() in by_id), None)
         if record is None:
             imp = opened(key, ids, a, [{"repo": got.name, "file": f, "package": n, "version": v, "ecosystem": e,
                                         "fixed_version": fixed_for(a, n, v)}
@@ -173,13 +219,17 @@ def scan(key: str, repo: str, got: Read, found: Found, book: Book, by: str) -> d
                          r.severity, str(w.get("fixed_version") or "")) for w in mine]
         elif r.status == "fixed" and got.name not in r.confirmed:
             r.confirmed[got.name] = {"by": by, "ref": got.ref, "commit": got.commit, "at": now()}
-            r.log(by, f"confirmed in {got.name}: the version has gone at "
+            how = (f"every version is at or past {r.fixed_in}" if past & {i.upper() for i in r.advisory}
+                   else "the version has gone")
+            r.log(by, f"confirmed in {got.name}: {how} at "
                   + (f"{got.ref} ({got.commit[:8]})" if got.commit else "its files"))
             book.save(r)
             confirmed.append(r.advisory[0])
     return {"project": key, "repo": repo, "ref": got.ref, "commit": got.commit, "new": new, "reopened": reopened,
-            "still": still, "confirmed": confirmed, "gone": gone, "open": sum(1 for r in records if r.status in OPEN),
-            "note": got.note, "plan": plan(found, records, got.where), "skipped": len(got.skipped),
+            "still": still, "confirmed": confirmed, "gone": gone, "withdrawn": withdrawn,
+            "open": sum(1 for r in records if r.status in OPEN), "note": got.note,
+            "plan": plan([x for x in found if not past & {i.upper() for i in x[0]}], records, got.where),
+            "skipped": len(got.skipped),
             "files": len(got.files), "opened": made, "hits": hit_ids}
 
 
@@ -209,6 +259,13 @@ def plan(found: Found, records: list[Impact], where: dict[tuple, list[str]]) -> 
                                                  versions.key(x["from"])))
 
 
+def fixable(lines: list[dict], records: list[Impact], states: dict[str, str]) -> list[str]:
+    """Open records a plan line's upgrade fixes, with no open PR (one whose state GitHub didn't say counts as open)."""
+    fixed = {i.upper() for x in lines if x["to"] for i in x["advisories"] if i not in x["unfixed"]}
+    return sorted(r.advisory[0] for r in records if r.status in OPEN and fixed & {i.upper() for i in r.advisory}
+                  and not any(states.get(link, "OPEN") == "OPEN" for link in r.prs if PR.fullmatch(link)))
+
+
 def plan_text(lines: list[dict], shown: int = SHOWN) -> list[str]:
     """A plan in a few lines: its sum, an upgrade a line, and what no upgrade fixes yet."""
     if not lines:
@@ -234,6 +291,7 @@ def totals(found: list[dict]) -> dict:
     """The scan's counts over the projects it could read, and how many it couldn't (`failed`: those with an error)."""
     read = [f for f in found if "error" not in f]
     out = {k: sum(len(f[k]) for f in read) for k in ("new", "reopened", "gone", "still", "confirmed")}
+    out["fixable"] = len({(f["project"], i) for f in read for i in f.get("fixable", [])})   # once a project
     out["open"] = sum({f["project"]: f["open"] for f in read}.values())      # a key with two repos counts once
     out["failed"] = len(found) - len(read)
     return out
@@ -263,6 +321,8 @@ def text(found: list[dict], all_: dict) -> str:
         if f["still"]:
             lines.append("Marked fixed but still there (the fix isn't at this ref yet): "
                          + ", ".join(sorted({h["advisory"] for h in f["still"]})) + ".")
+        if f.get("withdrawn"):
+            lines.append(f"Closed as withdrawn by OSV: {', '.join(f['withdrawn'])}.")
         if f["gone"]:
             lines.append("Gone from this ref but still open: mark each fixed with its PR, commit or release.")
         lines += plan_text(f.get("plan") or [], shown=5)
