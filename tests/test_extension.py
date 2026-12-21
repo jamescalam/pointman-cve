@@ -449,6 +449,23 @@ class ExtensionTests(unittest.TestCase):
         self.assertEqual(event["projects"][1], {"project": "PFE", "ref": "origin/nope", "error": why})
         self.assertIn("impacts/mb/cve-2026-9999.toml", self.files.versions)
 
+    def test_a_moved_repo_leaves_no_stale_last_scan_in_the_pane(self):
+        repo = Repo(self.dir / "app" / "repo")
+        self.url = self.osv()
+        self.scanning({"key": "MB", "repo": str(repo.checkout), "ref": "v1"})
+        self.run_command("cve.scan", {"project": "MB"})
+        moved = self.dir / "app" / "agents" / "repo"
+        shutil.copytree(repo.checkout, moved)
+        self.scanning({"key": "MB", "repo": str(moved), "ref": "v1"})
+        got = self.run_command("cve.scan", {"project": "MB"})
+        self.assertEqual((got["new"], got["open"]), (0, 1))                 # the same record: it's the same remote
+        self.assertEqual(len([k for k in self.files.versions if k.startswith("scans/mb/")]), 2)   # both kept
+        view = self.node.open_pane("cve", target={"view": "impacts", "project": "MB"})
+        (last,) = view.block("scans").list.items                            # only the repo the setting names
+        self.assertEqual(last.title, str(moved))
+        (up,) = view.block("plan").list.items
+        self.assertTrue(up.subtitle.endswith(str(moved)), up.subtitle)
+
     def test_fixed_needs_its_evidence_and_scans_check_it(self):
         repo = Repo(self.dir / "app" / "repo")
         self.url = self.osv()

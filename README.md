@@ -98,7 +98,7 @@ An open record whose version has gone is listed as gone, and stays open until it
 
 - **`key`** is the Pointman project the records go under.
 - **`name`** (optional) is what people call it (`Spark`), in a scan's digest. Repos that share a key share a line there.
-- **`repo`** is its git folder under `~/Documents`. A scan fetches it first, lists its lockfiles at the ref and reads each one with `git show <ref>:<path>`. The working tree is never read, so an old or dirty checkout can't change the answer. A folder that isn't a git repo is read as files, and the answer says so.
+- **`repo`** is its git folder under `~/Documents` or `~/agents`. A scan fetches it first, lists its lockfiles at the ref and reads each one with `git show <ref>:<path>`. The working tree is never read, so an old or dirty checkout can't change the answer. A folder that isn't a git repo is read as files, and the answer says so.
 - **`ref`** is a branch, tag or commit: `origin/main` if left out.
 - **`skip`** (optional) names more paths that aren't the project's: a folder (`legacy`) or a glob (`docs/*/yarn.lock`).
 - **`include`** (optional) names paths to read anyway, even under those folders (`examples/app`, for an example that ships). It wins over both.
@@ -132,7 +132,7 @@ The KEV catalog is CC0 and used as published; this extension isn't endorsed by C
 ## Permissions
 
 - **Network:** GitHub's advisory database (60 requests an hour without signing in), OSV.dev, CISA's KEV feed and FIRST's EPSS API.
-- It reads only lockfiles, and only under `~/Documents` (its `folders` permission, shown when it's added): a folder anywhere else is refused. It runs `git fetch`, `git ls-tree` and `git show` in the repos you list, and never changes their working trees or local branches.
+- It reads only lockfiles, and only under `~/Documents` and `~/agents` (its `folders` permission, shown when it's added): a folder anywhere else is refused. It runs `git fetch`, `git ls-tree` and `git show` in the repos you list, and never changes their working trees or local branches.
 
 ## Developing
 

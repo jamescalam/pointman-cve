@@ -64,7 +64,7 @@ def from_settings(value) -> list[Project]:
         if not PROJECT.match(key):
             raise ValueError(f"projects #{n}: key is a project's key, such as MB, not {key!r}")
         if not repo:
-            raise ValueError(f"projects #{n} ({key}): repo is its folder under ~/Documents")
+            raise ValueError(f"projects #{n} ({key}): repo is its folder under ~/Documents or ~/agents")
         ref = ref or REF
         if ref.startswith("-") or not REF_OK.fullmatch(ref):
             raise ValueError(f"projects #{n} ({key}): ref is a branch, tag or commit (origin/main), not {ref!r}")

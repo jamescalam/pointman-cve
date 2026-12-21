@@ -591,9 +591,17 @@ def cve_of(r: Impact) -> str:
 
 
 def last_scans(project: str) -> list[dict]:
-    """Each of a project's repos' last scan, as the scan kept it for the pane."""
+    """Each of a project's repos' last scan, as the scan kept it for the pane: only repos still in the projects
+    setting, so a repo moved or taken out doesn't stay as a stale row (none there: every one kept)."""
     store, out = book().store, []
+    try:
+        wanted = {last_scan(p.key, p.repo) for p in repos.from_settings(ext.settings.get("projects") or [])
+                  if p.key == project.upper()}
+    except ValueError:
+        wanted = set()
     for f in store.list(f"scans/{project.lower()}/"):
+        if wanted and f["path"] not in wanted:
+            continue
         try:
             out.append(json.loads(store.get(f["path"]) or ""))
         except ValueError:
