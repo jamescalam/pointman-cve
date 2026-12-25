@@ -114,17 +114,22 @@ class ExtensionTests(unittest.TestCase):
         self.assertIn("offline", got["text"])                  # the feed wasn't asked
         self.assertIn("- MB: fixed, fixed in release 35", got["text"])
 
-    def test_move_links_counts_unless_told_to_write(self):
+    def test_move_repo_links_counts_unless_told_to_write(self):
         path = "impacts/mb/cve-2026-1.toml"
-        self.files.versions[path] = ['advisory = ["CVE-2026-1"]\nproject = "MB"\nthreads = ["pointman://thread/50"]\n']
-        self.assertIn("which threads?", self.refused("cve.move_links", {"threads": []}))
-        got = self.run_command("cve.move_links", {"threads": [50]})
-        self.assertEqual((got["written"], got["moved"], len(self.files.versions[path])), (False, {"50": 1}, 1))
-        self.refused("cve.set", {"advisory": "CVE-2026-1", "project": "MB", "note": "x"})       # until they've moved
-        got = self.run_command("cve.move_links", {"threads": [50], "write": True})
-        self.assertEqual((got["written"], got["moved"], len(self.files.versions[path])), (True, {"50": 1}, 2))
-        self.assertIn('threads = ["pointman://channel/50"]', self.files.versions[path][1])
-        self.run_command("cve.set", {"advisory": "CVE-2026-1", "project": "MB", "note": "x"})
+        self.files.versions[path] = ['advisory = ["CVE-2026-1"]\nproject = "MB"\n'
+                                     'prs = ["https://github.com/pointman-ai/pointman/pull/19"]\n']
+        both = {"from": "pointman-ai/pointman", "to": "pointman-ai/pointman-private"}
+        self.assertIn("from is a repo", self.refused("cve.move_repo_links", {**both, "from": "pointman"}))
+        self.assertIn("the same repo", self.refused("cve.move_repo_links", {**both, "to": "Pointman-AI/Pointman/"}))
+        got = self.run_command("cve.move_repo_links", both)
+        self.assertEqual((got["written"], got["moved"], len(self.files.versions[path])),
+                         (False, {"pull": 1, "commit": 0}, 1))
+        got = self.run_command("cve.move_repo_links", {**both, "write": True})
+        self.assertEqual((got["written"], got["moved"], len(self.files.versions[path])),
+                         (True, {"pull": 1, "commit": 0}, 2))
+        self.assertIn('prs = ["https://github.com/pointman-ai/pointman-private/pull/19"]', self.files.versions[path][1])
+        got = self.run_command("cve.move_repo_links", {**both, "write": True})
+        self.assertEqual((got["moved"], len(self.files.versions[path])), ({"pull": 0, "commit": 0}, 2))
 
     def test_not_affected_says_why_as_vex_does_and_every_change_is_kept(self):
         self.run_command("cve.add", {"advisory": "CVE-2026-77", "project": "MB", "by": "@scanner-agent",
