@@ -25,7 +25,7 @@ from pointman_extension import Extension, Refused, Retry
 from pointman_extension_types import (Block, Chart, Empty, Input, Layout, List, PaneContent, PaneOpenResponse, Text,
                                       Tone)
 
-from . import lockfiles, move_links, report, repos, scans, vex
+from . import lockfiles, move_repo_links, report, repos, scans, vex
 from .feeds import GITHUB_ECOSYSTEM, OSV_ECOSYSTEM, Advisory, Feeds
 from .impacts import JUSTIFICATIONS, STATUSES, Impact, now, slug, channel_link
 from .store import Book, store_for
@@ -444,14 +444,17 @@ def confirmation(i: Impact) -> str:
     return f", confirmed in {at}" + (f"; not yet in {', '.join(left)}" if left else "")
 
 
-@ext.command("cve.move_links")
-def move_links_(job):
-    """One-off for the switchover, taken out in the next version (move_links.py)."""
-    threads = {str(int(t)) for t in job.params.get("threads") or []}
-    if not threads:
-        raise Refused("which threads? threads=[…]: the ids whose links may move")
-    got = move_links.move(book().store, threads, job.params.get("write") is True)
-    return {**got, "text": move_links.said(got)}
+@ext.command("cve.move_repo_links")
+def move_repo_links_(job):
+    """One-off for a renamed repo, taken out in the next version (move_repo_links.py)."""
+    old, new = (str(job.params.get(k) or "").strip().strip("/") for k in ("from", "to"))
+    for name, repo in (("from", old), ("to", new)):
+        if not move_repo_links.REPO.match(repo):
+            raise Refused(f"{name} is a repo as owner/name: from=pointman-ai/pointman to=pointman-ai/pointman-private")
+    if old.lower() == new.lower():
+        raise Refused("from and to are the same repo")
+    got = move_repo_links.move(book().store, old, new, job.params.get("write") is True)
+    return {**got, "text": move_repo_links.said(got)}
 
 
 @ext.command("cve.vex")

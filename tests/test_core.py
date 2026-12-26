@@ -1,6 +1,7 @@
 import json
 import shutil
 import ssl
+import re
 import tempfile
 import tomllib
 import unittest
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from gitrepo import Repo, git
 import schema
-from pointman_cve import cvss, feeds, lockfiles, move_links, report, repos, scans, store, versions, vex
+from pointman_cve import cvss, feeds, lockfiles, move_repo_links, report, repos, scans, store, versions, vex
 from pointman_cve.feeds import Feeds, from_github, from_osv, merge_aliases
 from pointman_cve.impacts import Impact, path_of, slug
 from pointman_cve.store import Book, DirStore, path_ok
@@ -391,83 +392,120 @@ class BookTests(unittest.TestCase):
 
 
 
-class MoveLinksTests(unittest.TestCase):
-    """The one-off `cve.move_links`, on DirStore: threads 50 and 7 are named, nothing else may move."""
+class MoveRepoLinksTests(unittest.TestCase):
+    """The one-off `cve.move_repo_links`, on DirStore: pointman-ai/pointman's pull requests and commits are now
+    pointman-ai/pointman-private's, since a new public repo took the name; nothing else may move."""
+
+    OLD, NEW = "pointman-ai/pointman", "pointman-ai/pointman-private"
+    PR, SHA = "https://github.com/pointman-ai/pointman/pull/19", "https://github.com/pointman-ai/pointman/commit/f6620c57"
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.store = DirStore(tmp.name)
 
-    def record(self, n: int, *links: str, **more) -> str:
+    def record(self, n: int, *prs: str, **more) -> str:
         path = f"impacts/mb/cve-2026-{n}.toml"
-        self.store.put(path, Impact(advisory=[f"CVE-2026-{n}"], project="MB", threads=list(links), **more).to_toml())
+        self.store.put(path, Impact(advisory=[f"CVE-2026-{n}"], project="MB", prs=list(prs), **more).to_toml())
         return path
 
     def move(self, write=False):
-        return move_links.move(self.store, {"50", "7"}, write)
+        return move_repo_links.move(self.store, self.OLD, self.NEW, write)
 
     def versions(self) -> dict[str, int]:
         return {f["path"]: f["version"] for f in self.store.list("impacts/")}
 
     def test_it_counts_and_writes_nothing_until_told_to(self):
-        a = self.record(1, "pointman://thread/50", "pointman://thread/7")
-        b = self.record(2, "pointman://thread/50")
-        c = self.record(3, "pointman://channel/50")
+        a = self.record(1, self.PR, self.SHA)
+        b = self.record(2, "https://github.com/pointman-ai/pointman/pull/155")
+        c = self.record(3, "https://github.com/pointman-ai/pointman-private/pull/19")
         was = {p: self.store.get(p) for p in (a, b, c)}
         got = self.move()
-        self.assertEqual(got, {"records": 3, "changed": 2, "written": False, "moved": {"7": 1, "50": 2}, "left": [],
-                               "refused": []})
-        self.assertIn("3 records: 3 links in 2 to move (nothing written", move_links.said(got))
+        self.assertEqual(got, {"records": 3, "changed": 2, "written": False, "from": self.OLD, "to": self.NEW,
+                               "moved": {"pull": 2, "commit": 1}, "left": [], "refused": []})
+        self.assertIn("3 records: 3 links to pointman-ai/pointman in 2 to move to pointman-ai/pointman-private "
+                      "(nothing written: write=true does) (2 pull requests, 1 commits).", move_repo_links.said(got))
         self.assertEqual({p: self.store.get(p) for p in was}, was)
         self.assertEqual(set(self.versions().values()), {1})
 
     def test_a_write_changes_only_the_links_and_a_second_run_finds_none(self):
-        # kept as written, not as to_toml would write it: a key it doesn't know, and a comment
-        text = ('# by hand\nadvisory = ["CVE-2026-1"]\nproject = "MB"\nthreads = ["pointman://thread/50"]\nours = 1\n'
-                'notes = ["said in pointman://thread/7."]\n[[history]]\nat = "x"\nevidence = ["pointman://thread/50"]\n')
+        # kept as written, not as to_toml would write it: a key it doesn't know, a comment, and plain-text history
+        text = ('# by hand\nadvisory = ["CVE-2026-1"]\nproject = "MB"\nstatus = "fixed"\n'
+                f'prs = ["{self.PR}", "{self.SHA}"]\nours = 1\n'
+                'notes = ["2026-11-14: merged as github.com/pointman-ai/pointman/pull/19/files, see '
+                'https://github.com/pointman-ai/pointman/commit/f6620c57a1b2#diff-1."]\n'
+                '[confirmed."pointman-ai/pointman"]\nref = "origin/main"\ncommit = "2d12fc4e"\n'
+                '[[where]]\nrepo = "pointman-ai/pointman"\npackage = "url"\n'
+                f'[[history]]\nat = "x"\nwhy = "confirmed in pointman-ai/pointman at origin/main (2d12fc4e)"\n'
+                f'evidence = ["{self.PR}"]\n')
         self.store.put("impacts/mb/cve-2026-1.toml", text)
-        other = self.record(2, "pointman://channel/9")
+        other = self.record(2, "https://github.com/pointman-ai/pointman-infra/pull/19")
         got = self.move(write=True)
-        self.assertEqual((got["changed"], got["written"], got["moved"], got["left"]), (1, True, {"7": 1, "50": 2}, []))
-        self.assertEqual(self.store.get("impacts/mb/cve-2026-1.toml"), text.replace("://thread/", "://channel/"))
+        self.assertEqual((got["changed"], got["written"], got["moved"], got["left"]),
+                         (1, True, {"pull": 3, "commit": 2}, []))
+        want = text.replace("github.com/pointman-ai/pointman/", "github.com/pointman-ai/pointman-private/")
+        self.assertEqual(self.store.get("impacts/mb/cve-2026-1.toml"), want)
+        self.assertIn('[confirmed."pointman-ai/pointman"]', want)                       # plain text stays
+        self.assertIn("confirmed in pointman-ai/pointman at origin/main (2d12fc4e)", want)
         self.assertEqual(self.versions(), {"impacts/mb/cve-2026-1.toml": 2, other: 1})
         again = self.move(write=True)
-        self.assertEqual((again["changed"], again["moved"], again["left"]), (0, {"7": 0, "50": 0}, []))
+        self.assertEqual((again["changed"], again["moved"], again["left"]), (0, {"pull": 0, "commit": 0}, []))
         self.assertEqual(self.versions(), {"impacts/mb/cve-2026-1.toml": 2, other: 1})
-        self.assertIn("No other old link.", move_links.said(again))
+        self.assertIn("No other link to pointman-ai/pointman.", move_repo_links.said(again))
 
-    def test_every_other_form_stays_as_written_and_is_listed(self):
-        forms = ["pointman://thread/51", "pointman://thread/50?post=9", "pointman://thread/50/?post=9&side=1",
-                 "pointman://thread/500", "pointman://thread/75", "messageboard://thread/50", "thr_50"]
-        path = self.record(1, notes=forms)                # a note each: `threads` takes none of them
+    def test_other_repos_and_the_renamed_one_never_move(self):
+        links = ["https://github.com/pointman-ai/pointman-private/pull/19",
+                 "https://github.com/pointman-ai/pointman-private/commit/f6620c57",
+                 "https://github.com/pointman-ai/pointman-infra/pull/3",
+                 "https://github.com/pointman-ai/pointman-infra/commit/abc123",
+                 "https://github.com/pointman-ai/pointman-cve/pull/21",
+                 "https://github.com/jamescalam/pointman/pull/19",
+                 "https://github.com/other-pointman-ai/pointman/pull/19",
+                 "https://notgithub.com/pointman-ai/pointman/pull/19",
+                 "https://github.com/Alai-Studios/spark/pull/5329"]
+        path = self.record(1, *links, notes=["the public repo is https://github.com/pointman-ai/pointman"])
         was = self.store.get(path)
-        got = self.move(write=True)
-        self.assertEqual((got["changed"], got["moved"]), (0, {"7": 0, "50": 0}))
-        self.assertEqual(got["left"], [{"record": path, "links": forms}])
-        self.assertEqual((self.store.get(path), self.versions()[path]), (was, 1))
-        self.assertIn(f"- Left in {path}: {', '.join(forms)}", move_links.said(got))
-        both = self.record(2, "pointman://thread/50", notes=["pointman://thread/50?post=9"])
-        got = self.move(write=True)                       # beside one that moves, in one record
-        self.assertEqual((got["changed"], got["left"][1]), (1, {"record": both, "links": ["pointman://thread/50?post=9"]}))
-
-    def test_a_record_that_fails_its_check_is_listed_and_the_rest_go_on(self):
-        mixed = self.record(1, "pointman://thread/50", "pointman://thread/51")         # 51 isn't named: still refused
-        broken = "impacts/mb/cve-2026-2.toml"
-        self.store.put(broken, 'advisory = ["CVE-2026-2"]\nthreads = ["pointman://thread/50"\n')      # not TOML
-        bare = "impacts/mb/cve-2026-3.toml"
-        self.store.put(bare, 'title = "pointman://thread/50"\n')                                       # no advisory
-        odd = "impacts/mb/cve-2026-4.toml"
-        self.store.put(odd, 'advisory = [4]\nproject = "MB"\nthreads = ["pointman://thread/50"]\n')
-        good = self.record(5, "pointman://thread/7")
         for write in (False, True):
             got = self.move(write)
-            self.assertEqual([x["record"] for x in got["refused"]], [mixed, broken, bare, odd])
-            self.assertIn("not 'pointman://thread/51'", got["refused"][0]["why"])
-            self.assertEqual((got["changed"], got["moved"]), (1, {"7": 1, "50": 0}))
-            self.assertEqual([x["record"] for x in got["left"]], [mixed, broken, bare, odd])
-        self.assertEqual(self.versions(), {mixed: 1, broken: 1, bare: 1, odd: 1, good: 2})
-        self.assertIn(f"- Not written, {mixed}: a channel is", move_links.said(got))
+            self.assertEqual((got["changed"], got["moved"], got["left"]), (0, {"pull": 0, "commit": 0}, []))
+        self.assertEqual((self.store.get(path), self.versions()[path]), (was, 1))
+
+    def test_its_other_links_stay_as_written_and_are_listed(self):
+        forms = ["https://github.com/pointman-ai/pointman/issues/40", "https://github.com/pointman-ai/pointman/tree/2d12fc4e",
+                 "https://github.com/pointman-ai/pointman/compare/a...b", "pointman-ai/pointman#19"]
+        path = self.record(1, notes=forms)
+        was = self.store.get(path)
+        got = self.move(write=True)
+        self.assertEqual((got["changed"], got["left"]), (0, [{"record": path, "links": forms}]))
+        self.assertEqual((self.store.get(path), self.versions()[path]), (was, 1))
+        self.assertIn(f"- Left in {path}: {', '.join(forms)}", move_repo_links.said(got))
+        both = self.record(2, self.PR, notes=["https://github.com/pointman-ai/pointman/issues/40"])
+        got = self.move(write=True)                       # beside one that moves, in one record
+        self.assertEqual((got["changed"], got["left"][1]),
+                         (1, {"record": both, "links": ["https://github.com/pointman-ai/pointman/issues/40"]}))
+        self.assertIn("pointman-private/pull/19", self.store.get(both))
+
+    def test_any_capitals_move_and_are_written_as_the_new_name(self):
+        path = self.record(1, "https://github.com/Pointman-AI/Pointman/PULL/19", "https://www.github.com/pointman-ai/pointman/commit/F6620C57")
+        got = self.move(write=True)
+        self.assertEqual(got["moved"], {"pull": 1, "commit": 1})
+        self.assertIn('prs = ["https://github.com/pointman-ai/pointman-private/pull/19", '
+                      '"https://www.github.com/pointman-ai/pointman-private/commit/F6620C57"]', self.store.get(path))
+
+    def test_a_record_that_fails_its_check_is_listed_and_the_rest_go_on(self):
+        old = self.record(1, self.PR, threads=["pointman://thread/50"])        # an old thread link: still refused
+        broken = "impacts/mb/cve-2026-2.toml"
+        self.store.put(broken, f'advisory = ["CVE-2026-2"]\nprs = ["{self.PR}"\n')                # not TOML
+        bare = "impacts/mb/cve-2026-3.toml"
+        self.store.put(bare, f'title = "{self.PR}"\n')                                            # no advisory
+        good = self.record(5, self.SHA)
+        for write in (False, True):
+            got = self.move(write)
+            self.assertEqual([x["record"] for x in got["refused"]], [old, broken, bare])
+            self.assertIn("not 'pointman://thread/50'", got["refused"][0]["why"])
+            self.assertEqual((got["changed"], got["moved"]), (1, {"pull": 0, "commit": 1}))
+        self.assertEqual(self.versions(), {old: 1, broken: 1, bare: 1, good: 2})
+        self.assertIn(f"- Not written, {old}: a channel is", move_repo_links.said(got))
 
 
 class DroppedCallTests(unittest.TestCase):
@@ -1150,15 +1188,19 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual([e["name"] for e in m["events"]], ["cve.scanned"])
         self.assertNotIn("post", m["permissions"])
 
-    def test_move_links_takes_its_threads_and_nothing_misspelt(self):
+    def test_move_repo_links_takes_two_repos_and_nothing_misspelt(self):
         m = tomllib.loads((ROOT / "extension.toml").read_text())
-        params = next(c for c in m["commands"] if c["kind"] == "cve.move_links")["params"]
-        for ok in ({"threads": [50]}, {"threads": [50, 7], "write": True}):
-            self.assertEqual(schema.errors(ok, params), [])
-        for bad in ({}, {"threads": []}, {"threads": ["50"]}, {"threads": [0]}, {"threads": [50], "wrte": True},
-                    {"threads": [50], "write": "true"}):
+        params = next(c for c in m["commands"] if c["kind"] == "cve.move_repo_links")["params"]
+        self.assertNotIn("cve.move_links", [c["kind"] for c in m["commands"]])
+        ok = {"from": "pointman-ai/pointman", "to": "pointman-ai/pointman-private"}
+        for good in (ok, {**ok, "write": True}):
+            self.assertEqual(schema.errors(good, params), [])
+        for bad in ({}, {"from": ok["from"]}, {**ok, "wrte": True}, {**ok, "write": "true"}, {**ok, "to": 1}):
             self.assertTrue(schema.errors(bad, params), bad)
-
+        repo = re.compile(params["properties"]["from"]["pattern"])
+        self.assertEqual(repo.pattern, move_repo_links.REPO.pattern)
+        self.assertEqual([bool(repo.match(r)) for r in ("pointman-ai/pointman", "pointman-ai", "a/b/c", "/x/y", "a b/c")],
+                         [True, False, False, False, False])
 
 if __name__ == "__main__":
     unittest.main()
